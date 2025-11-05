@@ -232,11 +232,6 @@ If you want to change the teacher’s **real** stored location (not demo overrid
 - **JavaScript:** 30.1%
 - **Solidity:** 6.6%
 
----
-
-## 📄 License
-
-[Specify your license here, e.g., MIT, Apache 2.0]
 
 ---
 
