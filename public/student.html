@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Student Attendance | Face & Location Verification</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <script src="/face-api.min.js"></script>
+  <style>
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: linear-gradient(to right, #e0f7fa, #e0f2f1);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      color: #333;
+    }
+    h1 { font-size: 2rem; margin-bottom: 1rem; color: #00695c; }
+    video { border: 4px solid #00695c; border-radius: 10px; margin-bottom: 1rem; }
+    button {
+      margin-top: 1rem;
+      padding: 10px 20px;
+      background-color: #00897b;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 0.3s ease;
+    }
+    button:hover { background-color: #00695c; }
+    #status { 
+      margin-top: 1rem; 
+      font-weight: bold; 
+      font-size: 1rem; 
+      text-align: center; 
+      padding: 10px;
+      border-radius: 5px;
+      min-height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .success { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+    .error { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+    .info { background-color: #d1ecf1; color: #0c5460; border: 1px solid #bee5eb; }
+    .warning { background-color: #fff3cd; color: #856404; border: 1px solid #ffeaa7; }
+  </style>
+</head>
+<body>
+  <h1>Student Face Recognition + Location</h1>
+  <video id="video" width="640" height="480" autoplay muted></video>
+  <button onclick="startRecognition()">📸 Scan Face & Mark Attendance</button>
+  <p id="status" class="info">Loading face recognition models...</p>
+
+  <script>
+    let labeledFaceDescriptors, faceMatcher;
+    const studentAddress = "'0x042B13a6f089D07ba246EA8dE10Aff236d891466"; // Replace with your Ganache student address
+
+    async function loadLabeledImages() {
+      const label = "Muhsina";
+      const descriptions = [];
+      const imageFiles = ["testm1.jpeg", "testm2.jpeg"];
+
+      for (let imgName of imageFiles) {
+        try {
+          const img = await faceapi.fetchImage(`/labeled-images/${label}/${imgName}`);
+          const detection = await faceapi
+            .detectSingleFace(img)
+            .withFaceLandmarks()
+            .withFaceDescriptor();
+          if (detection) descriptions.push(detection.descriptor);
+        } catch (err) {
+          console.error("Error loading image:", imgName, err);
+        }
+      }
+
+      return [new faceapi.LabeledFaceDescriptors(label, descriptions)];
+    }
+
+    function updateStatus(message, type = 'info') {
+      const status = document.getElementById("status");
+      status.textContent = message;
+      status.className = type; // Remove all classes and add the type class
+    }
+
+    window.onload = async () => {
+      await faceapi.nets.ssdMobilenetv1.loadFromUri("/weights");
+      await faceapi.nets.faceLandmark68Net.loadFromUri("/weights");
+      await faceapi.nets.faceRecognitionNet.loadFromUri("/weights");
+
+      labeledFaceDescriptors = await loadLabeledImages();
+      if (labeledFaceDescriptors.length && labeledFaceDescriptors[0].descriptors.length) {
+        faceMatcher = new faceapi.FaceMatcher(labeledFaceDescriptors, 0.6);
+        updateStatus("✅ Models loaded. Click 'Scan Face & Mark Attendance'.", 'success');
+      } else {
+        updateStatus("⚠️ Failed to load face data.", 'warning');
+      }
+    };
+
+    async function startRecognition() {
+      const video = document.getElementById("video");
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        video.srcObject = stream;
+
+        updateStatus("🎥 Detecting face...", 'info');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+
+        const detection = await faceapi
+          .detectSingleFace(video)
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+
+        if (!detection) {
+          updateStatus("❌ No face detected. Try again.", 'error');
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+
+        const match = faceMatcher.findBestMatch(detection.descriptor);
+        console.log(`Face match: ${match.label}, Distance: ${match.distance}`);
+        
+        if (match.label !== "Muhsina" || match.distance > 0.6) {
+          updateStatus(`❌ Face not recognized. (Match: ${match.label}, Confidence: ${(1-match.distance).toFixed(2)})`, 'error');
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+
+        updateStatus(`✅ Face recognized: ${match.label}! Fetching location...`, 'success');
+
+        // Get the real-time student location
+        navigator.geolocation.getCurrentPosition(async (position) => {
+          const latitude = position.coords.latitude;
+          const longitude = position.coords.longitude;
+
+          updateStatus(`📍 Location fetched! Sending attendance for ${match.label}...`, 'info');
+
+          const response = await fetch("/markAttendance", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: match.label,
+              studentAddress,
+              studentLocation: { 
+                lat: latitude, 
+                lng: longitude 
+              }
+            })
+          });
+
+          const result = await response.json();
+          if (result.success) {
+            updateStatus(`🎉 Attendance marked successfully for ${match.label}!`, 'success');
+          } else {
+            updateStatus(`❌ ${result.message || "Attendance failed."}`, 'error');
+          }
+
+          stream.getTracks().forEach(track => track.stop());
+        }, (error) => {
+          updateStatus(`❌ Location error: ${error.message}`, 'error');
+          stream.getTracks().forEach(track => track.stop());
+        });
+      } catch (err) {
+        console.error("Error:", err);
+        updateStatus(`⚠️ Error: ${err.message}`, 'error');
+      }
+    }
+  </script>
+</body>
+</html>
